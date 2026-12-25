@@ -1,5 +1,5 @@
 """NSE news-vs-price agent.  Run: python app.py  ->  http://127.0.0.1:5000"""
-import json, os, urllib.parse, urllib.request
+import json, logging, os, urllib.parse, urllib.request
 import xml.etree.ElementTree as ET
 from datetime import datetime, time, timedelta
 from email.utils import parsedate_to_datetime
@@ -10,10 +10,38 @@ from flask import Flask, Response, request, send_file
 from google import genai
 from google.genai import types
 
-#MODEL = os.getenv("LLM_MODEL", "gemini-3.8-flash")
 MODEL = os.getenv("LLM_MODEL", "gemini-3.5-flash-lite")
 MAX_ITERATIONS = 5
 IST = ZoneInfo("Asia/Kolkata")
+
+log = logging.getLogger("agent")
+log.setLevel(logging.INFO)
+handler = logging.StreamHandler()
+handler.setFormatter(logging.Formatter("%(asctime)s %(message)s", "%H:%M:%S"))
+log.addHandler(handler)
+
+def pretty(data):
+    return json.dumps(data, indent=2, ensure_ascii=False, default=str)
+
+def log_event(e):
+    """Prints the agent trace to the terminal."""
+    kind = e["type"]
+    if kind == "query":
+        # Thought signatures are long encoded strings; hide them in the log only.
+        history = [{**c, "parts": [{k: v for k, v in p.items() if k != "thought_signature"}
+                                   for p in c.get("parts", [])]} for c in e["history"]]
+        log.info("\n===== QUERY %s of %s: full history sent =====\n%s",
+                 e["step"], MAX_ITERATIONS, pretty(history))
+    elif kind == "reasoning":
+        log.info("LLM REASONING: %s", e["text"])
+    elif kind == "tool_call":
+        log.info("TOOL CALL: %s\n%s", e["name"], pretty(e["input"]))
+    elif kind == "tool_result":
+        log.info("TOOL RESULT: %s\n%s", e["name"], pretty(e["output"]))
+    elif kind == "final":
+        log.info("FINAL RESULT\n%s", pretty(e["report"]))
+    elif kind == "error":
+        log.error("RUN STOPPED: %s", e["text"])
 
 SYSTEM = """You analyse news for stocks listed on India's NSE only.
 Before every tool call, write 1-2 sentences saying what you learned and why you are calling it.
@@ -147,6 +175,8 @@ def run_agent(stock_name):
             yield {"type": "final", "report": report}
             return
         if not results:  # plain answer, e.g. stock not on NSE
+            answer = " ".join(p.text for p in content.parts if p.text and not p.thought)
+            yield {"type": "answer", "text": answer}
             return
         if step == MAX_ITERATIONS - 1:
             results.append(types.Part(text="Last turn: call submit_report now."))
@@ -167,8 +197,11 @@ def run():
         try:
             if stock:
                 for event in run_agent(stock):
-                    yield f"data: {json.dumps(event)}\n\n"
+                    log_event(event)
+                    if event["type"] in ("final", "answer", "error"):  # trace stays in the terminal
+                        yield f"data: {json.dumps(event)}\n\n"
         except Exception as e:
+            log.exception("Agent run failed")
             yield f"data: {json.dumps({'type': 'error', 'text': str(e)})}\n\n"
         yield f"data: {json.dumps({'type': 'done'})}\n\n"
     return Response(stream(), mimetype="text/event-stream")

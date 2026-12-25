@@ -69,27 +69,6 @@
     color: var(--key)
   }
 
-  .step {
-    border-left: 3px solid var(--line);
-    padding: .1rem 0 .1rem 1rem;
-    margin: .8rem 0
-  }
-
-  .call {
-    border-color: var(--key)
-  }
-
-  pre {
-    overflow: auto;
-    max-height: 18rem;
-    background: var(--card);
-    padding: .7rem;
-    border-radius: 6px;
-    font-size: .8rem;
-    white-space: pre-wrap;
-    overflow-wrap: anywhere
-  }
-
   article {
     padding: 1rem 0;
     border-top: 1px solid var(--line)
@@ -129,10 +108,7 @@
   <button id="go">Analyse</button>
 </form>
 <section id="report"></section>
-<h2>Agent trace</h2>
-<section id="trace">
-  <p>Each query, tool call and result will appear here.</p>
-</section>
+<p id="status" role="status"></p>
 
 <script>
   const $ = id => document.getElementById(id);
@@ -142,12 +118,6 @@
     if (cls) e.className = cls;
     if (parent) parent.append(e);
     return e;
-  }
-  function detail(label, data, cls, open) {
-    const d = el("details", null, "step " + cls, $("trace"));
-    d.open = open;
-    el("summary", label, "", d);
-    el("pre", JSON.stringify(data, null, 2), "", d);
   }
   const signed = n => n == null ? "n/a" : (n > 0 ? "+" : "") + n.toFixed(2) + "%";
 
@@ -176,21 +146,18 @@
   $("f").onsubmit = ev => {
     ev.preventDefault();
     $("report").replaceChildren();
-    $("trace").replaceChildren();
+    $("status").textContent = "Analysing news and prices…";
     $("go").disabled = true;
     const src = new EventSource("/run?stock=" + encodeURIComponent($("q").value));
     const stop = () => { src.close(); $("go").disabled = false; };
     src.onmessage = m => {
       const e = JSON.parse(m.data);
-      if (e.type === "query") detail(`Query ${e.step} of 5: full history sent (${e.history.length} messages)`, e.history, "", false);
-      else if (e.type === "reasoning") el("p", "LLM: " + e.text, "step", $("trace"));
-      else if (e.type === "tool_call") detail("Tool call: " + e.name, e.input, "call", true);
-      else if (e.type === "tool_result") detail("Tool result: " + e.name, e.output, "call", false);
-      else if (e.type === "final") showReport(e.report);
-      else if (e.type === "error") el("p", "Run stopped: " + e.text, "step down", $("trace"));
-      else if (e.type === "done") stop();
+      if (e.type === "final") showReport(e.report);
+      else if (e.type === "answer") el("p", e.text, "", $("report"));
+      else if (e.type === "error") el("p", "Run stopped: " + e.text, "down", $("report"));
+      else if (e.type === "done") { $("status").textContent = ""; stop(); }
     };
-    src.onerror = () => { el("p", "Lost connection to the server. Check the terminal and try again.", "step down", $("trace")); stop(); };
+    src.onerror = () => { $("status").textContent = "Lost connection to the server. Check the terminal and try again."; stop(); };
   };
 </script>
 
