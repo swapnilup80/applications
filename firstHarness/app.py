@@ -10,7 +10,8 @@ from flask import Flask, Response, request, send_file
 from google import genai
 from google.genai import types
 
-MODEL = os.getenv("LLM_MODEL", "gemini-3.8-flash")
+#MODEL = os.getenv("LLM_MODEL", "gemini-3.8-flash")
+MODEL = os.getenv("LLM_MODEL", "gemini-3.5-flash-lite")
 MAX_ITERATIONS = 5
 IST = ZoneInfo("Asia/Kolkata")
 
