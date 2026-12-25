@@ -1,0 +1,5 @@
+anthropic
+flask
+yfinance
+tzdata
+genai

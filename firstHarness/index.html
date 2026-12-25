@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>NSE news and price moves</title>
+<style>
+:root{color-scheme:light dark;--bg:#f5f7fb;--card:#fff;--ink:#17213a;--mute:#5d6780;--line:#d5dbe8;--key:#2b4acb;--up:#0b7a4b;--down:#c02f3c}
+@media(prefers-color-scheme:dark){:root{--bg:#121829;--card:#1b2338;--ink:#e8ecf7;--mute:#9aa5c0;--line:#2e3854;--key:#8ca2ff;--up:#4fd39a;--down:#ff7d86}}
+body{margin:0 auto;max-width:52rem;padding:2rem 1rem;background:var(--bg);color:var(--ink);font:16px/1.55 "IBM Plex Sans",system-ui,sans-serif}
+form{display:flex;gap:.5rem}
+input{flex:1;min-width:0}
+input,button{font:inherit;padding:.65rem .9rem;border:1px solid var(--line);border-radius:6px;background:var(--card);color:var(--ink)}
+button{background:var(--key);border-color:var(--key);color:var(--bg);font-weight:600}
+a{color:var(--key)}
+.step{border-left:3px solid var(--line);padding:.1rem 0 .1rem 1rem;margin:.8rem 0}
+.call{border-color:var(--key)}
+pre{overflow:auto;max-height:18rem;background:var(--card);padding:.7rem;border-radius:6px;font-size:.8rem;white-space:pre-wrap;overflow-wrap:anywhere}
+article{display:flex;gap:1rem;padding:1rem 0;border-top:1px solid var(--line)}
+.move{flex:0 0 7rem;font-size:1.3rem;font-weight:700;font-variant-numeric:tabular-nums}
+.up{color:var(--up)}.down{color:var(--down)}
+small{color:var(--mute);display:block;font-size:.85rem;font-weight:400}
+p{margin:.3rem 0}
+</style>
+
+<h1>NSE news and price moves</h1>
+<form id="f">
+  <input id="q" required placeholder="Company name or NSE symbol, e.g. Infosys" aria-label="Stock name">
+  <button id="go">Analyse</button>
+</form>
+<section id="report"></section>
+<h2>Agent trace</h2>
+<section id="trace"><p>Each query, tool call and result will appear here.</p></section>
+
+<script>
+const $ = id => document.getElementById(id);
+function el(tag, text, cls, parent) {
+  const e = document.createElement(tag);
+  if (text != null) e.textContent = text;
+  if (cls) e.className = cls;
+  if (parent) parent.append(e);
+  return e;
+}
+function detail(label, data, cls, open) {
+  const d = el("details", null, "step " + cls, $("trace"));
+  d.open = open;
+  el("summary", label, "", d);
+  el("pre", JSON.stringify(data, null, 2), "", d);
+}
+const signed = n => n == null ? "n/a" : (n > 0 ? "+" : "") + n.toFixed(2) + "%";
+
+function showReport(r) {
+  const box = $("report");
+  el("h2", r.company, "", box);
+  el("p", r.overview, "", box);
+  for (const i of r.items) {
+    const row = el("article", null, "", box);
+    const c = i.change_pct;
+    const dir = c > 0 ? "up" : c < 0 ? "down" : "";
+    const move = el("div", (c > 0 ? "▲ " : c < 0 ? "▼ " : "") + signed(c), "move " + dir, row);
+    el("small", c > 0 ? "Positive move" : c < 0 ? "Negative move" : "No change", "", move);
+    el("small", "Nifty 50 " + signed(i.nifty_pct), "", move);
+    const body = el("div", null, "", row);
+    const a = el("a", i.title, "", body);
+    if (/^https?:/.test(i.url)) { a.href = i.url; a.target = "_blank"; a.rel = "noopener"; }
+    el("p", i.summary, "", body);
+    el("small", `Published ${i.published}. Price session ${i.session}${i.in_progress ? " (still trading)" : ""}, ₹${i.close}. News tone: ${i.news_tone}.`, "", body);
+  }
+  el("small", "Moves are from the previous close and do not show that the news caused them. Not investment advice.", "", box);
+}
+
+$("f").onsubmit = ev => {
+  ev.preventDefault();
+  $("report").replaceChildren();
+  $("trace").replaceChildren();
+  $("go").disabled = true;
+  const src = new EventSource("/run?stock=" + encodeURIComponent($("q").value));
+  const stop = () => { src.close(); $("go").disabled = false; };
+  src.onmessage = m => {
+    const e = JSON.parse(m.data);
+    if (e.type === "query") detail(`Query ${e.step} of 5: full history sent (${e.history.length} messages)`, e.history, "", false);
+    else if (e.type === "reasoning") el("p", "LLM: " + e.text, "step", $("trace"));
+    else if (e.type === "tool_call") detail("Tool call: " + e.name, e.input, "call", true);
+    else if (e.type === "tool_result") detail("Tool result: " + e.name, e.output, "call", false);
+    else if (e.type === "final") showReport(e.report);
+    else if (e.type === "error") el("p", "Run stopped: " + e.text, "step down", $("trace"));
+    else if (e.type === "done") stop();
+  };
+  src.onerror = () => { el("p", "Lost connection to the server. Check the terminal and try again.", "step down", $("trace")); stop(); };
+};
+</script>
+</html>
