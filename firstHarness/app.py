@@ -5,11 +5,12 @@ from datetime import datetime, time, timedelta
 from email.utils import parsedate_to_datetime
 from zoneinfo import ZoneInfo
 
-from google import genai
 import yfinance as yf
 from flask import Flask, Response, request, send_file
+from google import genai
+from google.genai import types
 
-MODEL = os.getenv("LLM_MODEL", "claude-sonnet-5-6")
+MODEL = os.getenv("LLM_MODEL", "gemini-3.8-flash")
 MAX_ITERATIONS = 5
 IST = ZoneInfo("Asia/Kolkata")
 
@@ -23,7 +24,7 @@ does not prove the news caused it, so do not claim that it did."""
 
 def tool(name, description, props):
     return {"name": name, "description": description,
-            "input_schema": {"type": "object", "properties": props, "required": list(props)}}
+            "parameters_json_schema": {"type": "object", "properties": props, "required": list(props)}}
 
 STR = {"type": "string"}
 TOOLS = [
@@ -102,44 +103,53 @@ def build_report(state, args):
     return {"company": args.get("company"), "overview": args.get("overview"), "items": rows}
 
 def run_agent(stock_name):
-    """Yields one event per step. `messages` is the full history, resent on every query."""
-    client = anthropic.Anthropic()
+    """Yields one event per step. `history` is the full conversation, resent on every query."""
+    client = genai.Client()  # reads GEMINI_API_KEY
+    config = types.GenerateContentConfig(
+        system_instruction=SYSTEM,
+        tools=[types.Tool(function_declarations=TOOLS)])
     state = {"news": {}, "moves": {}}
     today = datetime.now(IST).strftime("%Y-%m-%d")
-    messages = [{"role": "user", "content": f"Today is {today}. Stock: {stock_name}"}]
+    history = [types.Content(role="user", parts=[
+        types.Part(text=f"Today is {today}. Stock: {stock_name}")])]
 
     for step in range(1, MAX_ITERATIONS + 1):
-        yield {"type": "query", "step": step, "history": messages}
-        reply = client.messages.create(model=MODEL, max_tokens=4000, system=SYSTEM,
-                                       tools=TOOLS, messages=messages)
-        messages.append({"role": "assistant",
-                         "content": [b.model_dump(exclude_none=True) for b in reply.content]})
+        yield {"type": "query", "step": step, "history": [
+            c.model_dump(mode="json", exclude_none=True) for c in history]}
+        reply = client.models.generate_content(model=MODEL, contents=history, config=config)
+        content = reply.candidates[0].content if reply.candidates else None
+        if not content or not content.parts:
+            yield {"type": "error", "text": "Gemini returned an empty reply. Try again."}
+            return
+        history.append(content)  # unchanged, so thought signatures are preserved
         results, report = [], None
-        for block in reply.content:
-            if block.type == "text" and block.text.strip():
-                yield {"type": "reasoning", "text": block.text}
-            if block.type != "tool_use":
+        for part in content.parts:
+            if part.text and part.text.strip() and not part.thought:
+                yield {"type": "reasoning", "text": part.text}
+            call = part.function_call
+            if not call:
                 continue
-            yield {"type": "tool_call", "name": block.name, "input": block.input}
+            args = call.args or {}
+            yield {"type": "tool_call", "name": call.name, "input": args}
             try:
-                if block.name == "submit_report":
-                    report = build_report(state, block.input)
+                if call.name == "submit_report":
+                    report = build_report(state, args)
                     output = {"accepted": len(report["items"])}
                 else:
-                    output = FUNCS[block.name](state, **block.input)
+                    output = FUNCS[call.name](state, **args)
             except Exception as e:  # let the LLM see the failure and adapt
                 output = {"error": f"{type(e).__name__}: {e}"}
-            yield {"type": "tool_result", "name": block.name, "output": output}
-            results.append({"type": "tool_result", "tool_use_id": block.id,
-                            "content": json.dumps(output)})
+            yield {"type": "tool_result", "name": call.name, "output": output}
+            results.append(types.Part(function_response=types.FunctionResponse(
+                id=call.id, name=call.name, response={"result": output})))
         if report:
             yield {"type": "final", "report": report}
             return
         if not results:  # plain answer, e.g. stock not on NSE
             return
         if step == MAX_ITERATIONS - 1:
-            results.append({"type": "text", "text": "Last turn: call submit_report now."})
-        messages.append({"role": "user", "content": results})
+            results.append(types.Part(text="Last turn: call submit_report now."))
+        history.append(types.Content(role="user", parts=results))
 
     yield {"type": "error", "text": "Reached the 5-query limit without a report."}
 

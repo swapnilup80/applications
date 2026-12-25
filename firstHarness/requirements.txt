@@ -1,5 +1,4 @@
-anthropic
+google-genai
 flask
 yfinance
 tzdata
-genai
